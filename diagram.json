@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "author": "Gemini Code Assist",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "board-esp32-s3-devkitc-1",
+      "id": "esp",
+      "top": 0,
+      "left": 0,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-ili9341",
+      "id": "tft",
+      "top": -150,
+      "left": 250,
+      "attrs": { "sdCard": "false" }
+    },
+    {
+      "type": "wokwi-xpt2046",
+      "id": "touch",
+      "top": 50,
+      "left": 250,
+      "attrs": {}
+    }
+  ],
+  "connections": [
+    ["esp:GND", "tft:GND", "black", ["v0"]],
+    ["esp:3V3", "tft:VCC", "red", ["v0"]],
+    ["esp:12", "tft:SCK", "orange", ["v0"]],
+    ["esp:11", "tft:MOSI", "yellow", ["v0"]],
+    ["esp:GND", "tft:MISO", "green", ["v0"]],
+    ["esp:10", "tft:CS", "blue", ["v0"]],
+    ["esp:13", "tft:D/C", "purple", ["v0"]],
+    ["esp:9", "tft:LED", "white", ["v0"]],
+
+    ["esp:GND", "touch:GND", "black", ["v0"]],
+    ["esp:3V3", "touch:VCC", "red", ["v0"]],
+    ["esp:25", "touch:CLK", "orange", ["v0"]],
+    ["esp:37", "touch:MOSI", "yellow", ["v0"]],
+    ["esp:36", "touch:MISO", "green", ["v0"]],
+    ["esp:35", "touch:CS", "blue", ["v0"]],
+    ["esp:36", "touch:IRQ", "purple", ["v0"]]
+  ]
+}

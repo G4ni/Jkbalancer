@@ -1,0 +1,21 @@
+[wokwi]
+name = "ESP32 BMS Display"
+version = 1
+firmware = ".pio/build/esp32dev/firmware.bin"
+
+[[wokwi.parts]]
+type = "board-esp32-devkit-c-v4"
+id = "esp32"
+
+[[wokwi.parts]]
+type = "ili9341"
+id = "tft"
+
+[wokwi.connections]
+esp32.GPIO13 = "tft.MOSI"
+esp32.GPIO12 = "tft.MISO"
+esp32.GPIO14 = "tft.SCLK"
+esp32.GPIO15 = "tft.CS"
+esp32.GPIO2 = "tft.DC"
+esp32.GPIO21 = "tft.BL"
+

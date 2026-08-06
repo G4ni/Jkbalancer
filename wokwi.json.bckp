@@ -1,0 +1,49 @@
+{
+  "name": "ESP32 BMS Display",
+  "description": "ESP32 dengan ILI9341 dan XPT2046 touch untuk simulasi dasar",
+  "version": "1.0.0",
+  "parts": [
+    {
+      "type": "esp32dev",
+      "id": "esp32"
+    },
+    {
+      "type": "ili9341",
+      "id": "tft"
+    },
+    {
+      "type": "xpt2046",
+      "id": "touch"
+    },
+    {
+      "type": "led-rgb-common-anode",
+      "id": "rgb"
+    }
+  ],
+  "connections": [
+    ["esp32:GPIO13", "tft:MOSI"],
+    ["esp32:GPIO12", "tft:MISO"],
+    ["esp32:GPIO14", "tft:SCLK"],
+    ["esp32:GPIO15", "tft:CS"],
+    ["esp32:GPIO2",  "tft:DC"],
+    ["esp32:GPIO21", "tft:BL"],
+    ["esp32:GPIO25", "touch:SCLK"],
+    ["esp32:GPIO39", "touch:MISO"],
+    ["esp32:GPIO32", "touch:MOSI"],
+    ["esp32:GPIO33", "touch:CS"],
+    ["esp32:GPIO36", "touch:IRQ"],
+    ["esp32:GPIO4",  "rgb:RED"],
+    ["esp32:GPIO16", "rgb:GREEN"],
+    ["esp32:GPIO17", "rgb:BLUE"]
+  ],
+  "files": [
+    {
+      "name": "platformio.ini",
+      "content": "[env:esp32dev]\nplatform = espressif32\nboard = esp32dev\nframework = arduino\nlib_deps =\n  bodmer/TFT_eSPI @ ^2.5.43\n  PaulStoffregen/XPT2046_Touchscreen\n  h2zero/NimBLE-Arduino @ ^1.4.3\n"
+    },
+    {
+      "name": "src/main.cpp",
+      "content": "#include <Arduino.h>\n#include <TFT_eSPI.h>\n#include <SPI.h>\n#include <XPT2046_Touchscreen.h>\n\nTFT_eSPI tft = TFT_eSPI();\nSPIClass vspi(VSPI);\nXPT2046_Touchscreen touch(33, 36);\n\nvoid setup() {\n  pinMode(21, OUTPUT);\n  digitalWrite(21, HIGH);\n\n  tft.init();\n  tft.setRotation(0);\n  tft.fillScreen(TFT_BLACK);\n  tft.setTextColor(TFT_WHITE);\n  tft.setTextSize(2);\n  tft.setCursor(10, 10);\n  tft.print("Wokwi ESP32 Display");\n\n  vspi.begin(25, 39, 32, 33);\n  touch.begin(vspi);\n  touch.setRotation(0);\n}\n\nvoid loop() {\n  if (touch.touched()) {\n    TS_Point p = touch.getPoint();\n    tft.fillRect(0, 220, 240, 20, TFT_BLACK);\n    tft.setCursor(0, 220);\n    tft.printf("X=%d Y=%d", p.x, p.y);\n    delay(200);\n  }\n}\n"
+    }
+  ]
+}
