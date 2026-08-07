@@ -215,7 +215,7 @@ uint16_t rxLen = 0;
 volatile bool newDataReady = false;
 
 // Display
-uint8_t  currentPage    = 0;  // 0 dashboard, 1 cells, 2 resistance, 3 settings, 4 touch cal
+uint8_t  currentPage    = 0;  // 0 dashboard, 1 cells, 2 resistance, 3 settings menu, 4 touch cal, 5 JK settings
 bool     needFullRedraw = true;
 uint32_t lastRequestMs  = 0;
 uint32_t lastTouchMs    = 0;
@@ -244,9 +244,10 @@ int8_t editingSetting = -1;
 char editValue[16] = "";
 
 // Global constants for touch configuration
-const bool TOUCH_SWAP_XY = true;  // Raw Y maps to screen X, Raw X maps to screen Y
-const bool TOUCH_INVERT_X = false; // Invert final screenX after mapping
-const bool TOUCH_INVERT_Y = false; // Invert final screenY after mapping
+const bool TOUCH_SWAP_XY = false;  // rawX -> screenX, rawY -> screenY
+const bool TOUCH_INVERT_X = true;   // X perlu dibalik pada landscape
+const bool TOUCH_INVERT_Y = false;  // Y ditangani lewat arah map()
+const int  TOUCH_Y_OFFSET = -10;    // Koreksi kecil hasil kalibrasi agar titik atas mendekati y=0
 // const uint8_t TOUCH_ROTATION = 1; // This refers to the TFT rotation, not XPT2046
 
 // Variabel kalibrasi sentuh. Akan diisi oleh halaman kalibrasi.
@@ -255,7 +256,7 @@ int touchCalRawX_Max = 2905; // Updated from user's calibration
 int touchCalRawY_Min = 3755; // Updated from user's calibration
 int touchCalRawY_Max = 859; // Updated from user's calibration
 uint8_t touchCalStep = 0;
-TS_Point touchCalPoint1; // Untuk menyimpan titik pertama
+TS_Point touchCalPoints[4];
 
 // JK V11 mengirim notifikasi status terus-menerus setelah satu request awal.
 // Jangan polling berulang ketika stream masih hidup: beberapa balancer memberi
@@ -439,8 +440,68 @@ static void drawStatusBadges(const BMSData& data) {
 // Didefinisikan setelah loop(), tetapi dipakai oleh halaman utama di atasnya.
 static void drawModernDashboard(bool fullRedraw);
 static void drawSettingsScreen();
+static void drawJKSettingsScreen();
 static void drawTouchCalibrationScreen();
 static void handleSettingsTouch(int tx, int ty);
+
+static constexpr int DASH_BAL_X = 18;
+static constexpr int DASH_BAL_Y = 269;
+static constexpr int DASH_BAL_W = 121;
+static constexpr int DASH_BAL_H = 25;
+
+static constexpr int SETTINGS_ROW_X = 8;
+static constexpr int SETTINGS_ROW_W = 464;
+static constexpr int SETTINGS_ROW_H = 36;
+static constexpr int SETTINGS_ROW_GAP = 43;
+static constexpr int SETTINGS_ROW_START_Y = 57;
+static constexpr int SETTINGS_VALUE_X = 244;
+static constexpr int SETTINGS_EDIT_X = 385;
+static constexpr int SETTINGS_EDIT_W = 76;
+static constexpr int SETTINGS_EDIT_H = 25;
+
+static constexpr int KEYPAD_X = 62;
+static constexpr int KEYPAD_Y = 122;
+static constexpr int KEYPAD_COL_W = 89;
+static constexpr int KEYPAD_ROW_H = 34;
+static constexpr int KEYPAD_BTN_W = 78;
+static constexpr int KEYPAD_BTN_H = 27;
+
+static constexpr int SETTINGS_FOOTER_Y = 279;
+static constexpr int DASH_SETTINGS_X = 260;
+static constexpr int DASH_SETTINGS_W = 70;
+static constexpr int DASH_SETTINGS_Y = 304;
+static constexpr int DASH_SETTINGS_H = 16;
+static constexpr int TOUCHCAL_BTN_X = 9;
+static constexpr int TOUCHCAL_BTN_W = 140;
+static constexpr int TOUCHCAL_BTN_H = 29;
+static constexpr int BACK_BTN_X = 372;
+static constexpr int BACK_BTN_W = 60;
+static constexpr int DASH_GEAR_X = 442;
+static constexpr int DASH_GEAR_Y = 4;
+static constexpr int DASH_GEAR_W = 30;
+static constexpr int DASH_GEAR_H = 30;
+static constexpr int DASH_GEAR_HIT_X = 438;
+static constexpr int DASH_GEAR_HIT_Y = 0;
+static constexpr int DASH_GEAR_HIT_W = 42;
+static constexpr int DASH_GEAR_HIT_H = 36;
+static constexpr int MENU_CARD_X = 18;
+static constexpr int MENU_CARD_W = 444;
+static constexpr int MENU_CARD_H = 34;
+static constexpr int MENU_CARD_GAP = 10;
+static constexpr int MENU_CARD_Y0 = 62;
+static constexpr int MENU_CARD_HIT_PAD_X = 8;
+static constexpr int MENU_CARD_HIT_PAD_Y = 3;
+static constexpr int JK_EDIT_HIT_X0 = 385;
+static constexpr int JK_EDIT_HIT_X1 = 479;
+static constexpr int JK_EDIT_HIT_PAD_Y = 2;
+static constexpr int JK_BACK_X = 9;
+static constexpr int JK_BACK_Y = 279;
+static constexpr int JK_BACK_W = 140;
+static constexpr int JK_BACK_H = 29;
+static constexpr int JK_BACK_HIT_Y0 = 276;
+static constexpr int JK_BACK_HIT_Y1 = 314;
+
+static void redrawEditValueField();
 
 static float smoothCurrentReading(float previousCurrent,
                                   float currentReading,
@@ -498,10 +559,14 @@ bool getScreenTouch(int &screenX, int &screenY, int* rawX = nullptr, int* rawY =
     // 4. Flip bila diperlukan (setelah mapping ke koordinat layar)
     if (TOUCH_INVERT_X) screenX = 479 - screenX;
     if (TOUCH_INVERT_Y) screenY = 319 - screenY;
+    screenY += TOUCH_Y_OFFSET;
 
     // 5. Batasi ke batas layar
     screenX = constrain(screenX, 0, 479);
     screenY = constrain(screenY, 0, 319);
+
+    touchSerial.printf("[TOUCH] RAW=(%d,%d) SCREEN=(%d,%d)\n",
+                      p.x, p.y, screenX, screenY);
 
     return true;
 }
@@ -3026,6 +3091,7 @@ void loop() {
             else if (currentPage == 1) drawCellsFull();
             else if (currentPage == 2) drawResistanceFull();
             else if (currentPage == 3) drawSettingsScreen();
+            else if (currentPage == 5) drawJKSettingsScreen();
             else                       drawTouchCalibrationScreen();
         }
     }
@@ -3153,51 +3219,43 @@ void loop() {
             }
 #endif
         } else if (bleState == BLE_CONNECTED && currentPage == 4) {
-            // Logika untuk halaman kalibrasi sentuh.
-            // Prioritaskan penangkapan titik kalibrasi SEBELUM memeriksa tombol kembali,
-            // karena koordinat yang dipetakan (tx, ty) belum akurat.
-            if (touchCalStep == 0) {
-                // Langkah 1: Tangkap titik mentah pertama (kiri atas) dari raw touch
-                touchCalPoint1 = touch.getPoint(); // Ambil raw point lagi untuk kalibrasi
-                touchCalStep = 1;
+            if (touchCalStep < 4) {
+                touchCalPoints[touchCalStep].x = raw_x;
+                touchCalPoints[touchCalStep].y = raw_y;
+                touchCalStep++;
+                if (touchCalStep >= 4) {
+                    touchCalRawX_Min = min(min(touchCalPoints[0].x, touchCalPoints[1].x),
+                                           min(touchCalPoints[2].x, touchCalPoints[3].x));
+                    touchCalRawX_Max = max(max(touchCalPoints[0].x, touchCalPoints[1].x),
+                                           max(touchCalPoints[2].x, touchCalPoints[3].x));
+                    touchCalRawY_Min = min(min(touchCalPoints[0].y, touchCalPoints[1].y),
+                                           min(touchCalPoints[2].y, touchCalPoints[3].y));
+                    touchCalRawY_Max = max(max(touchCalPoints[0].y, touchCalPoints[1].y),
+                                           max(touchCalPoints[2].y, touchCalPoints[3].y));
+                    touchSerial.println("====== KALIBRASI SELESAI ======");
+                    touchSerial.printf("int touchCalRawX_Min = %d;\n", touchCalRawX_Min);
+                    touchSerial.printf("int touchCalRawX_Max = %d;\n", touchCalRawX_Max);
+                    touchSerial.printf("int touchCalRawY_Min = %d;\n", touchCalRawY_Min);
+                    touchSerial.printf("int touchCalRawY_Max = %d;\n", touchCalRawY_Max);
+                    touchSerial.println("=================================");
+                    currentPage = 3;
+                }
                 needFullRedraw = true;
-            } else if (touchCalStep == 1) {
-                // Langkah 2: Tangkap titik mentah kedua (kanan bawah) dari raw touch
-                TS_Point touchCalPoint2 = touch.getPoint(); // Ambil raw point lagi untuk kalibrasi
-
-                // Pastikan nilai min/max selalu benar, terlepas dari urutan sentuhan.
-                // Ini membuat nilai kalibrasi lebih robust dan mudah dipahami.
-                touchCalRawX_Min = min(touchCalPoint1.x, touchCalPoint2.x);
-                touchCalRawX_Max = max(touchCalPoint1.x, touchCalPoint2.x);
-                touchCalRawY_Min = min(touchCalPoint1.y, touchCalPoint2.y);
-                touchCalRawY_Max = max(touchCalPoint1.y, touchCalPoint2.y);
-
-                touchCalStep = 2; // Selesai
-                needFullRedraw = true;
-
-                // Cetak hasil ke Serial Monitor agar user bisa menyalinnya
-                touchSerial.println("====== KALIBRASI SELESAI ======");
-                touchSerial.printf("int touchCalRawX_Min = %d;\n", touchCalRawX_Min);
-                touchSerial.printf("int touchCalRawX_Max = %d;\n", touchCalRawX_Max);
-                touchSerial.printf("int touchCalRawY_Min = %d;\n", touchCalRawY_Min);
-                touchSerial.printf("int touchCalRawY_Max = %d;\n", touchCalRawY_Max);
-                touchSerial.println("=================================");
-                delay(2000); // Tampilkan pesan 'Selesai' selama 2 detik
-                
-                currentPage = 3; // Kembali ke halaman pengaturan
-                needFullRedraw = true;
-            } else {
-                // Kalibrasi selesai, tombol kembali sekarang aman digunakan.
-                if (ty < 40) { currentPage = 3; needFullRedraw = true; } 
             }
         } else if (bleState == BLE_CONNECTED && currentPage == 3) {
             handleSettingsTouch(tx, ty);
+        } else if (bleState == BLE_CONNECTED && currentPage == 5) {
+            if (ty >= SETTINGS_FOOTER_Y && ty <= SETTINGS_FOOTER_Y + TOUCHCAL_BTN_H &&
+                tx >= TOUCHCAL_BTN_X && tx <= TOUCHCAL_BTN_X + TOUCHCAL_BTN_W) {
+                currentPage = 3; needFullRedraw = true;
+            } else {
+                // Area submenu JK Settings: gunakan overlay edit yang sama.
+                handleSettingsTouch(tx, ty);
+            }
         } else if (bleState == BLE_CONNECTED && currentPage == 0 &&
-                   ty >= 304 && tx >= 250 && tx < 360) {
+                   tx >= DASH_GEAR_HIT_X && tx < DASH_GEAR_HIT_X + DASH_GEAR_HIT_W &&
+                   ty >= DASH_GEAR_HIT_Y && ty < DASH_GEAR_HIT_Y + DASH_GEAR_HIT_H) {
             currentPage = 3; needFullRedraw = true;
-        } else if (bleState == BLE_CONNECTED && currentPage == 0 &&
-                   ty >= 304 && tx >= 360) {
-            currentPage = 4; touchCalStep = 0; needFullRedraw = true;
         } else if (bleState == BLE_CONNECTED && currentPage == 0 &&
                    tx >= 14 && tx <= 143 && ty >= 268 && ty <= 296) {
             bool desiredState = !bms.balancing;
@@ -3257,16 +3315,16 @@ static void drawModernDashboard(bool fullRedraw) {
         drawHeader(bleState == BLE_CONNECTED, bms.bms_name);
         panel(6,   42, 145, 260, "BATTERY / BALANCE");
         panel(155, 42, 319, 260, "CELL VOLTAGE (V)");
-        tft.fillRect(0, 308, 480, 12, tft.color565(0, 15, 30));
-        tft.drawFastHLine(0, 308, 480, BORDER);
+        tft.fillRoundRect(DASH_GEAR_X, DASH_GEAR_Y, DASH_GEAR_W, DASH_GEAR_H, 8, tft.color565(0, 18, 45));
+        tft.drawRoundRect(DASH_GEAR_X, DASH_GEAR_Y, DASH_GEAR_W, DASH_GEAR_H, 8, ACCENT);
+        tft.setTextColor(ACCENT, tft.color565(0, 18, 45));
+        tft.setTextSize(2);
+        tft.setCursor(DASH_GEAR_X + 8, DASH_GEAR_Y + 7);
+        tft.print("S");
         tft.setTextColor(ACCENT, tft.color565(0, 15, 30));
         tft.setTextSize(1);
         tft.setCursor(18, 311);
         tft.print("TAP: DETAIL");
-        tft.setCursor(260, 311);
-        tft.print("SETTINGS");
-        tft.setCursor(375, 311);
-        tft.print("TOUCH CAL");
     }
 
     // Jangan menghapus panel penuh saat data baru tiba. Penghapusan area besar
@@ -3312,8 +3370,8 @@ static void drawModernDashboard(bool fullRedraw) {
 
     // Satu sentuhan langsung mengirim perintah start/stop balancing.
     uint16_t buttonColor = bms.balancing ? TFT_RED : TFT_GREEN;
-    tft.fillRoundRect(18, 269, 121, 25, 4, tft.color565(0, 13, 24));
-    tft.drawRoundRect(18, 269, 121, 25, 4, buttonColor);
+    tft.fillRoundRect(DASH_BAL_X, DASH_BAL_Y, DASH_BAL_W, DASH_BAL_H, 4, tft.color565(0, 13, 24));
+    tft.drawRoundRect(DASH_BAL_X, DASH_BAL_Y, DASH_BAL_W, DASH_BAL_H, 4, buttonColor);
     tft.setTextColor(buttonColor, tft.color565(0, 13, 24));
     tft.setTextSize(1);
     tft.setCursor(33, 278);
@@ -3367,7 +3425,44 @@ static void drawSettingsScreen() {
     const uint16_t CARD = tft.color565(6, 21, 36);
     const uint16_t BORDER = tft.color565(24, 72, 96);
     tft.fillScreen(BG);
-    drawHeader(bleState == BLE_CONNECTED, "BMS SETTINGS");
+    drawHeader(bleState == BLE_CONNECTED, "SETTINGS");
+
+    struct MenuItem {
+        const char* title;
+        const char* subtitle;
+        uint8_t nextPage;
+    };
+    const MenuItem items[] = {
+        {"Touch Calibration", "4-point fullscreen calibration", 4},
+        {"Display", "Screen options", 0},
+        {"Brightness", "Backlight level", 0},
+        {"JK Settings", "Balancer registers", 5},
+    };
+
+    tft.setTextColor(TFT_LIGHTGREY, BG);
+    tft.setTextSize(1);
+    tft.setCursor(18, 44);
+    tft.print("Pilih menu di bawah ini.");
+    for (uint8_t i = 0; i < 4; i++) {
+        int y = MENU_CARD_Y0 + i * (MENU_CARD_H + MENU_CARD_GAP);
+        tft.fillRoundRect(MENU_CARD_X, y, MENU_CARD_W, MENU_CARD_H, 6, CARD);
+        tft.drawRoundRect(MENU_CARD_X, y, MENU_CARD_W, MENU_CARD_H, 6, BORDER);
+        tft.setTextColor(TFT_WHITE, CARD);
+        tft.setTextSize(1);
+        tft.setCursor(22, y + 9); tft.print(items[i].title);
+        tft.setTextColor(TFT_LIGHTGREY, CARD);
+        tft.setCursor(22, y + 21); tft.print(items[i].subtitle);
+        tft.setTextColor(TFT_CYAN, CARD);
+        tft.setCursor(450, y + 13); tft.print(">");
+    }
+}
+
+static void drawJKSettingsScreen() {
+    const uint16_t BG = tft.color565(2, 8, 17);
+    const uint16_t CARD = tft.color565(6, 21, 36);
+    const uint16_t BORDER = tft.color565(24, 72, 96);
+    tft.fillScreen(BG);
+    drawHeader(bleState == BLE_CONNECTED, "JK SETTINGS");
 
     if (!settingsInitialized && bms.valid) {
         bmsSettings[0].value = bms.num_cells;
@@ -3379,29 +3474,27 @@ static void drawSettingsScreen() {
     tft.setCursor(12, 42); tft.print("Pilih EDIT, masukkan angka, lalu OK untuk menulis ke BMS.");
     for (uint8_t i = 0; i < BMS_SETTING_COUNT; i++) {
         int y = 57 + i * 43;
-        tft.fillRoundRect(8, y, 464, 36, 4, CARD);
-        tft.drawRoundRect(8, y, 464, 36, 4, BORDER);
+        tft.fillRoundRect(SETTINGS_ROW_X, y, SETTINGS_ROW_W, SETTINGS_ROW_H, 4, CARD);
+        tft.drawRoundRect(SETTINGS_ROW_X, y, SETTINGS_ROW_W, SETTINGS_ROW_H, 4, BORDER);
         tft.setTextColor(TFT_WHITE, CARD); tft.setTextSize(1);
         tft.setCursor(16, y + 7); tft.print(bmsSettings[i].label);
         char value[18];
         if (bmsSettings[i].reg == 0x1C) snprintf(value, sizeof(value), "%d %s", (int)bmsSettings[i].value, bmsSettings[i].unit);
         else snprintf(value, sizeof(value), "%.3f %s", bmsSettings[i].value, bmsSettings[i].unit);
-        tft.fillRoundRect(244, y + 5, 125, 25, 3, tft.color565(0, 12, 25));
+        tft.fillRoundRect(SETTINGS_VALUE_X, y + 5, 125, 25, 3, tft.color565(0, 12, 25));
         tft.setTextColor(TFT_CYAN, tft.color565(0, 12, 25)); tft.setTextSize(1);
         tft.setCursor(252, y + 13); tft.print(value);
-        tft.fillRoundRect(385, y + 5, 76, 25, 3, tft.color565(0, 35, 50));
-        tft.drawRoundRect(385, y + 5, 76, 25, 3, TFT_CYAN);
+        tft.fillRoundRect(SETTINGS_EDIT_X, y + 5, SETTINGS_EDIT_W, SETTINGS_EDIT_H, 3, tft.color565(0, 35, 50));
+        tft.drawRoundRect(SETTINGS_EDIT_X, y + 5, SETTINGS_EDIT_W, SETTINGS_EDIT_H, 3, TFT_CYAN);
         tft.setTextColor(TFT_CYAN, tft.color565(0, 35, 50)); tft.setCursor(405, y + 13); tft.print("EDIT");
     }
-    tft.fillRoundRect(9, 279, 140, 29, 4, tft.color565(0, 35, 50));
-    tft.drawRoundRect(9, 279, 140, 29, 4, TFT_CYAN);
+    tft.fillRoundRect(JK_BACK_X, JK_BACK_Y, JK_BACK_W, JK_BACK_H, 4, tft.color565(0, 35, 50));
+    tft.drawRoundRect(JK_BACK_X, JK_BACK_Y, JK_BACK_W, JK_BACK_H, 4, TFT_CYAN);
     tft.setTextColor(TFT_CYAN, tft.color565(0, 35, 50)); tft.setTextSize(1);
-    tft.setCursor(38, 289); tft.print("TOUCH CAL");
-    tft.setTextColor(TFT_LIGHTGREY, BG); tft.setCursor(372, 289); tft.print("BACK");
+    tft.setCursor(38, 289); tft.print("BACK");
 
     if (editingSetting < 0) return;
 
-    // Popup keypad numerik.
     tft.fillRoundRect(46, 56, 388, 222, 7, tft.color565(0, 16, 32));
     tft.drawRoundRect(46, 56, 388, 222, 7, TFT_CYAN);
     tft.setTextColor(TFT_WHITE, tft.color565(0, 16, 32)); tft.setTextSize(1);
@@ -3412,10 +3505,10 @@ static void drawSettingsScreen() {
     const char* keys[] = {"1","2","3","DEL", "4","5","6",".", "7","8","9","CLR", "CANCEL","0","OK",""};
     for (int i = 0; i < 15; i++) {
         int col = i % 4, row = i / 4;
-        int x = 62 + col * 89, y = 122 + row * 34;
+        int x = KEYPAD_X + col * KEYPAD_COL_W, y = KEYPAD_Y + row * KEYPAD_ROW_H;
         uint16_t c = (String(keys[i]) == "OK") ? TFT_GREEN : (String(keys[i]) == "CANCEL" ? TFT_ORANGE : BORDER);
-        tft.fillRoundRect(x, y, 78, 27, 3, CARD);
-        tft.drawRoundRect(x, y, 78, 27, 3, c);
+        tft.fillRoundRect(x, y, KEYPAD_BTN_W, KEYPAD_BTN_H, 3, CARD);
+        tft.drawRoundRect(x, y, KEYPAD_BTN_W, KEYPAD_BTN_H, 3, c);
         tft.setTextColor(c, CARD); tft.setTextSize(1);
         tft.setCursor(x + 20, y + 9); tft.print(keys[i]);
     }
@@ -3427,49 +3520,82 @@ static void drawTouchCalibrationScreen() {
     drawHeader(bleState == BLE_CONNECTED, "TOUCH CALIBRATION");
     tft.setTextColor(TFT_LIGHTGREY, BG);
     tft.setTextSize(1);
-    tft.setCursor(22, 55);
-
-    if (touchCalStep < 2) {
-        tft.print("Tekan dan tahan titik target sampai berubah ke langkah berikutnya.");
-        // Posisi target (pojok kiri atas lalu kanan bawah)
-        int x = (touchCalStep == 0) ? 20 : 440; // Geser dari 460
-        int y = (touchCalStep == 0) ? 20 : 290; // Geser dari 300
-        
+    tft.setCursor(18, 48);
+    tft.print("Kalibrasi 4 titik fullscreen. Ikuti titik yang berkedip.");
+    if (touchCalStep < 4) {
+        const int points[4][2] = {{20, 20}, {460, 20}, {460, 300}, {20, 300}};
+        int x = points[touchCalStep][0];
+        int y = points[touchCalStep][1];
         tft.drawCircle(x, y, 13, TFT_CYAN);
         tft.drawLine(x - 18, y, x + 18, y, TFT_CYAN);
         tft.drawLine(x, y - 18, x, y + 18, TFT_CYAN);
-        
         tft.setTextColor(TFT_YELLOW, BG);
         tft.setTextSize(2);
-        tft.setCursor(100, 145);
-        if (touchCalStep == 0) {
-            tft.print("1. TEKAN KIRI ATAS");
-        } else {
-            tft.print("2. TEKAN KANAN BAWAH");
-        }
+        tft.setCursor(84, 145);
+        tft.print("TEKAN TITIK KALIBRASI");
+        tft.setTextSize(1);
+        tft.setCursor(180, 175);
+        tft.printf("Titik %u / 4", touchCalStep + 1);
     } else {
         tft.setTextColor(TFT_GREEN, BG);
         tft.setTextSize(2);
         tft.setCursor(120, 145);
         tft.print("KALIBRASI SELESAI!");
         tft.setTextSize(1);
-        tft.setCursor(80, 180);
-        tft.print("Nilai baru telah diterapkan & dicetak ke Serial.");
+        tft.setCursor(120, 180);
+        tft.print("Disimpan otomatis dan kembali ke Settings");
     }
-    
-    tft.setTextColor(TFT_LIGHTGREY, BG);
-    tft.setTextSize(1);
-    tft.setCursor(170, 300);
-    tft.print("BACK: tap header");
+}
+
+static void redrawEditValueField() {
+    tft.fillRoundRect(62, 83, 356, 28, 3, TFT_BLACK);
+    tft.setTextColor(TFT_YELLOW, TFT_BLACK);
+    tft.setTextSize(2);
+    tft.setCursor(72, 91);
+    tft.print(editValue);
 }
 
 static void handleSettingsTouch(int tx, int ty) {
+    if (currentPage == 3) {
+        for (uint8_t i = 0; i < 4; i++) {
+            int y = MENU_CARD_Y0 + i * (MENU_CARD_H + MENU_CARD_GAP);
+            if (tx >= MENU_CARD_X - MENU_CARD_HIT_PAD_X &&
+                tx < MENU_CARD_X + MENU_CARD_W + MENU_CARD_HIT_PAD_X &&
+                ty >= y - MENU_CARD_HIT_PAD_Y &&
+                ty < y + MENU_CARD_H + MENU_CARD_HIT_PAD_Y) {
+                if (i == 0) {
+                    currentPage = 4;
+                    touchCalStep = 0;
+                    needFullRedraw = true;
+                } else if (i == 1) {
+                    return;
+                } else if (i == 2) {
+                    return;
+                } else if (i == 3) {
+                    currentPage = 5;
+                    editingSetting = -1;
+                    needFullRedraw = true;
+                }
+                return;
+            }
+        }
+        return;
+    }
+
+    if (currentPage != 5) return;
+
     if (editingSetting < 0) {
-        if (ty >= 279 && ty <= 308 && tx < 155) { currentPage = 4; touchCalStep = 0; needFullRedraw = true; return; }
-        if (ty >= 279 && tx > 350) { currentPage = 0; needFullRedraw = true; return; }
+        if (tx >= JK_BACK_X && tx < JK_BACK_X + JK_BACK_W &&
+            ty >= JK_BACK_Y && ty < JK_BACK_Y + JK_BACK_H) {
+            currentPage = 3;
+            editingSetting = -1;
+            needFullRedraw = true;
+            return;
+        }
         for (uint8_t i = 0; i < BMS_SETTING_COUNT; i++) {
-            int y = 57 + i * 43;
-            if (ty >= y && ty < y + 36 && tx >= 240) {
+            int y = SETTINGS_ROW_START_Y + i * SETTINGS_ROW_GAP;
+            if (ty >= y - JK_EDIT_HIT_PAD_Y && ty < y + SETTINGS_ROW_H + JK_EDIT_HIT_PAD_Y &&
+                tx >= JK_EDIT_HIT_X0 && tx <= JK_EDIT_HIT_X1) {
                 editingSetting = i;
                 if (bmsSettings[i].reg == 0x1C) snprintf(editValue, sizeof(editValue), "%d", (int)bmsSettings[i].value);
                 else snprintf(editValue, sizeof(editValue), "%.3f", bmsSettings[i].value);
@@ -3479,18 +3605,31 @@ static void handleSettingsTouch(int tx, int ty) {
         }
         return;
     }
-    if (tx < 62 || tx > 418 || ty < 122 || ty > 251) return;
-    int col = (tx - 50) / 89, row = (ty - 132) / 34; // Kompensasi offset Y dan gunakan tinggi baris 34
+
+    if (tx < KEYPAD_X || tx >= KEYPAD_X + 4 * KEYPAD_COL_W || ty < KEYPAD_Y || ty >= KEYPAD_Y + 4 * KEYPAD_ROW_H) return;
+    int col = (tx - KEYPAD_X) / KEYPAD_COL_W;
+    int row = (ty - KEYPAD_Y) / KEYPAD_ROW_H;
+    int x0 = KEYPAD_X + col * KEYPAD_COL_W;
+    int y0 = KEYPAD_Y + row * KEYPAD_ROW_H;
+    if (tx < x0 || tx >= x0 + KEYPAD_BTN_W || ty < y0 || ty >= y0 + KEYPAD_BTN_H) return;
     int key = row * 4 + col;
     const char* keys[] = {"1","2","3","DEL", "4","5","6",".", "7","8","9","CLR", "CANCEL","0","OK",""};
     if (key == 3 && strlen(editValue)) editValue[strlen(editValue) - 1] = '\0';
     else if (key == 11) editValue[0] = '\0';
-    else if (key == 12) editingSetting = -1;
+    else if (key == 12) {
+        editingSetting = -1;
+        needFullRedraw = true;
+        return;
+    }
     else if (key == 14) {
         float v = atof(editValue);
         BmsSetting& s = bmsSettings[editingSetting];
         if (v >= s.minValue && v <= s.maxValue) { s.value = v; writeBmsSetting(s); }
         editingSetting = -1;
-    } else if (key >= 0 && key < 15 && strlen(editValue) < sizeof(editValue) - 2) strcat(editValue, keys[key]);
-    needFullRedraw = true;
+        needFullRedraw = true;
+        return;
+    } else if (key >= 0 && key < 15 && strlen(editValue) < sizeof(editValue) - 2) {
+        strcat(editValue, keys[key]);
+    }
+    redrawEditValueField();
 }
